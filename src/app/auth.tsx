@@ -10,6 +10,7 @@ import * as WebBrowser from 'expo-web-browser';
 import * as Google from 'expo-auth-session/providers/google';
 import { useAuthStore } from '@/lib/store';
 import { getThemeStyles } from '@/lib/theme';
+import { upsertUser } from '@/lib/supabase';
 
 // Required for expo-auth-session to work properly
 WebBrowser.maybeCompleteAuthSession();
@@ -20,9 +21,9 @@ export default function AuthScreen() {
   const setUser = useAuthStore((s) => s.setUser);
   const theme = getThemeStyles(themeSettings);
   const [isLoading, setIsLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Google OAuth configuration
-  // You'll need to set up credentials in Google Cloud Console and add them to ENV
   const [request, response, promptAsync] = Google.useAuthRequest({
     iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
     androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
@@ -34,6 +35,7 @@ export default function AuthScreen() {
       handleGoogleResponse(response.authentication?.accessToken);
     } else if (response?.type === 'error') {
       setIsLoading(false);
+      setErrorMessage('Sign in failed. Please try again.');
       console.log('Auth error:', response.error);
     } else if (response?.type === 'dismiss' || response?.type === 'cancel') {
       setIsLoading(false);
@@ -58,6 +60,18 @@ export default function AuthScreen() {
       if (userInfoResponse.ok) {
         const userInfo = await userInfoResponse.json();
 
+        // Save user to Supabase
+        try {
+          await upsertUser({
+            id: userInfo.id,
+            email: userInfo.email,
+            name: userInfo.name,
+            avatar: userInfo.picture,
+          });
+        } catch (dbError) {
+          console.log('Supabase not configured, continuing with local storage');
+        }
+
         const user = {
           id: userInfo.id,
           email: userInfo.email,
@@ -74,6 +88,7 @@ export default function AuthScreen() {
       }
     } catch (error) {
       console.error('Error fetching user info:', error);
+      setErrorMessage('Something went wrong. Please try again.');
       setIsLoading(false);
     }
   };
@@ -81,24 +96,12 @@ export default function AuthScreen() {
   const handleGoogleSignIn = async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setIsLoading(true);
+    setErrorMessage(null);
 
     // Check if Google OAuth is configured
     if (!request) {
-      // Fall back to demo mode if OAuth not configured
-      console.log('Google OAuth not configured, using demo mode');
-
-      const demoUser = {
-        id: 'demo_user_' + Date.now(),
-        email: 'developer@gmail.com',
-        name: 'Demo Developer',
-        avatar: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&h=100&fit=crop',
-        joinedAt: new Date().toISOString(),
-      };
-
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setUser(demoUser);
+      setErrorMessage('Google sign-in is not configured. Please contact support.');
       setIsLoading(false);
-      router.replace('/');
       return;
     }
 
@@ -150,7 +153,7 @@ export default function AuthScreen() {
             {[
               'Discover prompts from top developers',
               'Build your prompt library in public',
-              'Customize your reading experience',
+              'Follow creators you love',
             ].map((feature, index) => (
               <View key={index} className="flex-row items-center mb-4">
                 <View
@@ -165,6 +168,18 @@ export default function AuthScreen() {
               </View>
             ))}
           </Animated.View>
+
+          {/* Error Message */}
+          {errorMessage && (
+            <Animated.View entering={FadeInDown} className="mb-4">
+              <Text
+                className="text-center text-sm"
+                style={{ color: '#ff6b6b' }}
+              >
+                {errorMessage}
+              </Text>
+            </Animated.View>
+          )}
 
           {/* Sign In Button */}
           <Animated.View entering={FadeInDown.delay(300).springify()}>

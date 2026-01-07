@@ -1,35 +1,38 @@
-import React, { useState, useCallback, useMemo } from 'react';
-import { View, Text, Pressable, TextInput, RefreshControl } from 'react-native';
+import React, { useState, useCallback } from 'react';
+import { View, Text, Pressable, TextInput, RefreshControl, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, Redirect } from 'expo-router';
 import { FlashList } from '@shopify/flash-list';
-import Animated, { FadeIn, FadeInDown, FadeInUp, LinearTransition } from 'react-native-reanimated';
-import { Plus, Settings, TrendingUp, Clock, ArrowUp, Terminal, Search, X } from 'lucide-react-native';
+import Animated, { FadeIn, FadeInDown, FadeInUp } from 'react-native-reanimated';
+import { Plus, Settings, TrendingUp, Clock, ArrowUp, Terminal, Search, X, Users } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
-import { useAuthStore, usePromptsStore, type Prompt } from '@/lib/store';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/lib/store';
 import { getThemeStyles, formatRelativeTime, formatNumber } from '@/lib/theme';
+import { getPrompts, toggleUpvote, type DbPrompt } from '@/lib/supabase';
 
-type SortMode = 'latest' | 'top';
+type SortMode = 'latest' | 'top' | 'following';
 
 const PromptCard = React.memo(function PromptCard({
   prompt,
   onPress,
   theme,
   userId,
+  onUpvote,
 }: {
-  prompt: Prompt;
+  prompt: DbPrompt;
   onPress: () => void;
   theme: ReturnType<typeof getThemeStyles>;
   userId: string | undefined;
+  onUpvote: () => void;
 }) {
-  const upvotePrompt = usePromptsStore((s) => s.upvotePrompt);
-  const hasUpvoted = userId ? prompt.upvotedBy.includes(userId) : false;
+  const hasUpvoted = prompt.user_has_upvoted || false;
 
   const handleUpvote = async () => {
     if (!userId) return;
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    upvotePrompt(prompt.id, userId);
+    onUpvote();
   };
 
   return (
@@ -47,21 +50,26 @@ const PromptCard = React.memo(function PromptCard({
       }}
     >
       {/* Author Row */}
-      <View className="flex-row items-center mb-3">
+      <Pressable
+        onPress={(e) => {
+          e.stopPropagation();
+        }}
+        className="flex-row items-center mb-3"
+      >
         <Image
-          source={{ uri: prompt.authorAvatar }}
+          source={{ uri: prompt.author?.avatar }}
           style={{ width: 32, height: 32, borderRadius: 16 }}
-          recyclingKey={prompt.authorId}
+          recyclingKey={prompt.author_id}
         />
         <View className="ml-3 flex-1">
           <Text style={{ color: theme.textPrimary, fontWeight: '600', fontSize: 14 }}>
-            {prompt.authorName}
+            {prompt.author?.name || 'Unknown'}
           </Text>
           <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-            {formatRelativeTime(prompt.createdAt)}
+            {formatRelativeTime(prompt.created_at)}
           </Text>
         </View>
-      </View>
+      </Pressable>
 
       {/* Title */}
       <Text
@@ -128,7 +136,7 @@ const PromptCard = React.memo(function PromptCard({
             className="ml-1 font-semibold"
             style={{ color: hasUpvoted ? theme.accentColor : theme.textSecondary, fontSize: 14 }}
           >
-            {formatNumber(prompt.upvotes)}
+            {formatNumber(prompt.upvotes_count || 0)}
           </Text>
         </Pressable>
 
@@ -142,51 +150,76 @@ const PromptCard = React.memo(function PromptCard({
 
 export default function FeedScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const themeSettings = useAuthStore((s) => s.themeSettings);
   const user = useAuthStore((s) => s.user);
-  const prompts = usePromptsStore((s) => s.prompts);
   const theme = getThemeStyles(themeSettings);
 
   const [sortMode, setSortMode] = useState<SortMode>('latest');
-  const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
 
-  // Filter and sort prompts with memoization for performance
-  const filteredAndSortedPrompts = useMemo(() => {
-    let result = prompts;
+  // Fetch prompts from Supabase
+  const {
+    data: prompts = [],
+    isLoading,
+    isRefetching,
+    refetch,
+  } = useQuery({
+    queryKey: ['prompts', sortMode, searchQuery, user?.id],
+    queryFn: () =>
+      getPrompts({
+        currentUserId: user?.id,
+        sortBy: sortMode === 'following' ? 'latest' : sortMode,
+        searchQuery: searchQuery.trim() || undefined,
+        followingOnly: sortMode === 'following',
+      }),
+    enabled: isAuthenticated,
+  });
 
-    // Filter by search query
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase().trim();
-      result = prompts.filter((prompt) => {
-        // Search in title
-        if (prompt.title.toLowerCase().includes(query)) return true;
-        // Search in content
-        if (prompt.content.toLowerCase().includes(query)) return true;
-        // Search in tags
-        if (prompt.tags.some((tag) => tag.toLowerCase().includes(query))) return true;
-        // Search in author name
-        if (prompt.authorName.toLowerCase().includes(query)) return true;
-        return false;
-      });
-    }
+  // Upvote mutation
+  const upvoteMutation = useMutation({
+    mutationFn: ({ promptId }: { promptId: string }) =>
+      toggleUpvote(user?.id || '', promptId),
+    onMutate: async ({ promptId }) => {
+      // Optimistic update
+      await queryClient.cancelQueries({ queryKey: ['prompts'] });
+      const previousPrompts = queryClient.getQueryData(['prompts', sortMode, searchQuery, user?.id]);
 
-    // Sort
-    return [...result].sort((a, b) => {
-      if (sortMode === 'top') {
-        return b.upvotes - a.upvotes;
+      queryClient.setQueryData(
+        ['prompts', sortMode, searchQuery, user?.id],
+        (old: DbPrompt[] | undefined) =>
+          old?.map((p) =>
+            p.id === promptId
+              ? {
+                  ...p,
+                  upvotes_count: (p.upvotes_count || 0) + (p.user_has_upvoted ? -1 : 1),
+                  user_has_upvoted: !p.user_has_upvoted,
+                }
+              : p
+          )
+      );
+
+      return { previousPrompts };
+    },
+    onError: (_err, _variables, context) => {
+      if (context?.previousPrompts) {
+        queryClient.setQueryData(
+          ['prompts', sortMode, searchQuery, user?.id],
+          context.previousPrompts
+        );
       }
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    });
-  }, [prompts, searchQuery, sortMode]);
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['prompts'] });
+    },
+  });
 
   const onRefresh = useCallback(async () => {
-    setRefreshing(true);
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setTimeout(() => setRefreshing(false), 500);
-  }, []);
+    refetch();
+  }, [refetch]);
 
   const handleNewPrompt = async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -292,9 +325,9 @@ export default function FeedScreen() {
 
           {/* Sort Tabs */}
           <View className="flex-row">
-            {(['latest', 'top'] as const).map((mode) => {
+            {(['latest', 'top', 'following'] as const).map((mode) => {
               const isActive = sortMode === mode;
-              const Icon = mode === 'latest' ? Clock : TrendingUp;
+              const Icon = mode === 'latest' ? Clock : mode === 'top' ? TrendingUp : Users;
               return (
                 <Pressable
                   key={mode}
@@ -302,20 +335,20 @@ export default function FeedScreen() {
                     Haptics.selectionAsync();
                     setSortMode(mode);
                   }}
-                  className="flex-row items-center mr-3 py-2 px-4 rounded-full"
+                  className="flex-row items-center mr-2 py-2 px-3 rounded-full"
                   style={{
                     backgroundColor: isActive ? theme.accentColor + '20' : 'transparent',
                   }}
                 >
                   <Icon
-                    size={16}
+                    size={14}
                     color={isActive ? theme.accentColor : theme.textMuted}
                   />
                   <Text
-                    className="ml-2 font-medium capitalize"
+                    className="ml-1.5 font-medium capitalize"
                     style={{
                       color: isActive ? theme.accentColor : theme.textMuted,
-                      fontSize: 14,
+                      fontSize: 13,
                     }}
                   >
                     {mode}
@@ -328,7 +361,7 @@ export default function FeedScreen() {
             {searchQuery.trim() && (
               <View className="flex-1 items-end justify-center">
                 <Text style={{ color: theme.textMuted, fontSize: 13 }}>
-                  {filteredAndSortedPrompts.length} result{filteredAndSortedPrompts.length !== 1 ? 's' : ''}
+                  {prompts.length} result{prompts.length !== 1 ? 's' : ''}
                 </Text>
               </View>
             )}
@@ -336,61 +369,91 @@ export default function FeedScreen() {
         </Animated.View>
 
         {/* Feed */}
-        <FlashList
-          data={filteredAndSortedPrompts}
-          renderItem={({ item }) => (
-            <PromptCard
-              prompt={item}
-              onPress={() => router.push(`/prompt/${item.id}`)}
-              theme={theme}
-              userId={user?.id}
-            />
-          )}
-          keyExtractor={(item) => item.id}
-          estimatedItemSize={220}
-          contentContainerStyle={{ paddingTop: 16, paddingBottom: 100 }}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={theme.accentColor}
-            />
-          }
-          ListEmptyComponent={
-            <Animated.View
-              entering={FadeInUp.delay(200).springify()}
-              className="items-center justify-center py-20 px-8"
-            >
-              {searchQuery.trim() ? (
-                <>
-                  <Search size={48} color={theme.textMuted} />
-                  <Text style={{ color: theme.textPrimary, fontSize: 18, fontWeight: '600', marginTop: 16, textAlign: 'center' }}>
-                    No prompts found
-                  </Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 14, marginTop: 8, textAlign: 'center' }}>
-                    Try searching for different keywords, tags, or author names
-                  </Text>
-                  <Pressable
-                    onPress={clearSearch}
-                    className="mt-4 px-6 py-3 rounded-full active:opacity-70"
-                    style={{ backgroundColor: theme.accentColor + '20' }}
-                  >
-                    <Text style={{ color: theme.accentColor, fontWeight: '600' }}>
-                      Clear search
+        {isLoading ? (
+          <View className="flex-1 items-center justify-center">
+            <ActivityIndicator size="large" color={theme.accentColor} />
+            <Text style={{ color: theme.textMuted, marginTop: 12 }}>Loading prompts...</Text>
+          </View>
+        ) : (
+          <FlashList
+            data={prompts}
+            renderItem={({ item }) => (
+              <PromptCard
+                prompt={item}
+                onPress={() => router.push(`/prompt/${item.id}`)}
+                theme={theme}
+                userId={user?.id}
+                onUpvote={() => upvoteMutation.mutate({ promptId: item.id })}
+              />
+            )}
+            keyExtractor={(item) => item.id}
+            estimatedItemSize={220}
+            contentContainerStyle={{ paddingTop: 16, paddingBottom: 100 }}
+            refreshControl={
+              <RefreshControl
+                refreshing={isRefetching}
+                onRefresh={onRefresh}
+                tintColor={theme.accentColor}
+              />
+            }
+            ListEmptyComponent={
+              <Animated.View
+                entering={FadeInUp.delay(200).springify()}
+                className="items-center justify-center py-20 px-8"
+              >
+                {searchQuery.trim() ? (
+                  <>
+                    <Search size={48} color={theme.textMuted} />
+                    <Text style={{ color: theme.textPrimary, fontSize: 18, fontWeight: '600', marginTop: 16, textAlign: 'center' }}>
+                      No prompts found
                     </Text>
-                  </Pressable>
-                </>
-              ) : (
-                <>
-                  <Terminal size={48} color={theme.textMuted} />
-                  <Text style={{ color: theme.textMuted, fontSize: 16, marginTop: 12 }}>
-                    No prompts yet. Be the first!
-                  </Text>
-                </>
-              )}
-            </Animated.View>
-          }
-        />
+                    <Text style={{ color: theme.textMuted, fontSize: 14, marginTop: 8, textAlign: 'center' }}>
+                      Try searching for different keywords
+                    </Text>
+                    <Pressable
+                      onPress={clearSearch}
+                      className="mt-4 px-6 py-3 rounded-full active:opacity-70"
+                      style={{ backgroundColor: theme.accentColor + '20' }}
+                    >
+                      <Text style={{ color: theme.accentColor, fontWeight: '600' }}>
+                        Clear search
+                      </Text>
+                    </Pressable>
+                  </>
+                ) : sortMode === 'following' ? (
+                  <>
+                    <Users size={48} color={theme.textMuted} />
+                    <Text style={{ color: theme.textPrimary, fontSize: 18, fontWeight: '600', marginTop: 16, textAlign: 'center' }}>
+                      No prompts from people you follow
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 14, marginTop: 8, textAlign: 'center' }}>
+                      Follow some creators to see their prompts here
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <Terminal size={48} color={theme.textMuted} />
+                    <Text style={{ color: theme.textPrimary, fontSize: 18, fontWeight: '600', marginTop: 16 }}>
+                      No prompts yet
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 14, marginTop: 8, textAlign: 'center' }}>
+                      Be the first to share a prompt!
+                    </Text>
+                    <Pressable
+                      onPress={handleNewPrompt}
+                      className="mt-4 px-6 py-3 rounded-full active:opacity-70"
+                      style={{ backgroundColor: theme.accentColor }}
+                    >
+                      <Text style={{ color: '#000', fontWeight: '600' }}>
+                        Create Prompt
+                      </Text>
+                    </Pressable>
+                  </>
+                )}
+              </Animated.View>
+            }
+          />
+        )}
 
         {/* FAB */}
         <Animated.View

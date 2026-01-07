@@ -1,21 +1,30 @@
 import React from 'react';
-import { View, Text, Pressable, ScrollView } from 'react-native';
+import { View, Text, Pressable, ScrollView, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { FlashList } from '@shopify/flash-list';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
-import { ArrowLeft, Calendar, FileText, ArrowUp, LogOut } from 'lucide-react-native';
+import { ArrowLeft, ArrowUp, FileText, LogOut, UserPlus, UserMinus, Users } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
-import { useAuthStore, usePromptsStore, type Prompt } from '@/lib/store';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/lib/store';
 import { getThemeStyles, formatRelativeTime, formatNumber } from '@/lib/theme';
+import {
+  getUser,
+  getPrompts,
+  getFollowCounts,
+  isFollowing,
+  followUser,
+  unfollowUser,
+  type DbPrompt,
+} from '@/lib/supabase';
 
 function ProfilePromptCard({
   prompt,
   onPress,
   theme,
 }: {
-  prompt: Prompt;
+  prompt: DbPrompt;
   onPress: () => void;
   theme: ReturnType<typeof getThemeStyles>;
 }) {
@@ -48,12 +57,12 @@ function ProfilePromptCard({
         <View className="flex-row items-center">
           <ArrowUp size={14} color={theme.textMuted} />
           <Text style={{ color: theme.textMuted, fontSize: 13, marginLeft: 4 }}>
-            {formatNumber(prompt.upvotes)}
+            {formatNumber(prompt.upvotes_count || 0)}
           </Text>
         </View>
 
         <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-          {formatRelativeTime(prompt.createdAt)}
+          {formatRelativeTime(prompt.created_at)}
         </Text>
       </View>
     </Pressable>
@@ -63,23 +72,83 @@ function ProfilePromptCard({
 export default function ProfileScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const themeSettings = useAuthStore((s) => s.themeSettings);
   const currentUser = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
-  const prompts = usePromptsStore((s) => s.prompts);
   const theme = getThemeStyles(themeSettings);
 
   const isOwnProfile = currentUser?.id === id;
 
-  // Get user info from prompts or current user
-  const userPrompts = prompts.filter((p) => p.authorId === id);
-  const profileUser = isOwnProfile
-    ? currentUser
-    : userPrompts.length > 0
-      ? { name: userPrompts[0].authorName, avatar: userPrompts[0].authorAvatar }
-      : null;
+  // Fetch user data
+  const { data: profileUser, isLoading: isLoadingUser } = useQuery({
+    queryKey: ['user', id],
+    queryFn: () => getUser(id || ''),
+    enabled: !!id,
+  });
 
-  const totalUpvotes = userPrompts.reduce((sum, p) => sum + p.upvotes, 0);
+  // Fetch user's prompts
+  const { data: userPrompts = [], isLoading: isLoadingPrompts } = useQuery({
+    queryKey: ['prompts', 'user', id, currentUser?.id],
+    queryFn: () => getPrompts({ authorId: id, currentUserId: currentUser?.id }),
+    enabled: !!id,
+  });
+
+  // Fetch follow counts
+  const { data: followCounts } = useQuery({
+    queryKey: ['followCounts', id],
+    queryFn: () => getFollowCounts(id || ''),
+    enabled: !!id,
+  });
+
+  // Check if current user follows this profile
+  const { data: isFollowingUser } = useQuery({
+    queryKey: ['isFollowing', currentUser?.id, id],
+    queryFn: () => isFollowing(currentUser?.id || '', id || ''),
+    enabled: !!currentUser?.id && !!id && !isOwnProfile,
+  });
+
+  // Follow mutation
+  const followMutation = useMutation({
+    mutationFn: () => followUser(currentUser?.id || '', id || ''),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['isFollowing', currentUser?.id, id] });
+      queryClient.setQueryData(['isFollowing', currentUser?.id, id], true);
+      queryClient.setQueryData(['followCounts', id], (old: { followers: number; following: number } | undefined) =>
+        old ? { ...old, followers: old.followers + 1 } : old
+      );
+    },
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: ['isFollowing', currentUser?.id, id] });
+      queryClient.invalidateQueries({ queryKey: ['followCounts', id] });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['isFollowing'] });
+      queryClient.invalidateQueries({ queryKey: ['followCounts'] });
+    },
+  });
+
+  // Unfollow mutation
+  const unfollowMutation = useMutation({
+    mutationFn: () => unfollowUser(currentUser?.id || '', id || ''),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['isFollowing', currentUser?.id, id] });
+      queryClient.setQueryData(['isFollowing', currentUser?.id, id], false);
+      queryClient.setQueryData(['followCounts', id], (old: { followers: number; following: number } | undefined) =>
+        old ? { ...old, followers: Math.max(0, old.followers - 1) } : old
+      );
+    },
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: ['isFollowing', currentUser?.id, id] });
+      queryClient.invalidateQueries({ queryKey: ['followCounts', id] });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['isFollowing'] });
+      queryClient.invalidateQueries({ queryKey: ['followCounts'] });
+    },
+  });
+
+  const totalUpvotes = userPrompts.reduce((sum, p) => sum + (p.upvotes_count || 0), 0);
 
   const handleBack = async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -92,17 +161,47 @@ export default function ProfileScreen() {
     router.replace('/auth');
   };
 
-  if (!profileUser) {
+  const handleFollow = async () => {
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (isFollowingUser) {
+      unfollowMutation.mutate();
+    } else {
+      followMutation.mutate();
+    }
+  };
+
+  const handleFollowers = () => {
+    Haptics.selectionAsync();
+    router.push(`/followers/${id}`);
+  };
+
+  const handleFollowing = () => {
+    Haptics.selectionAsync();
+    router.push(`/following/${id}`);
+  };
+
+  if (isLoadingUser) {
     return (
-      <View
-        style={{
-          flex: 1,
-          backgroundColor: theme.backgroundColor,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
+      <View style={{ flex: 1, backgroundColor: theme.backgroundColor, alignItems: 'center', justifyContent: 'center' }}>
+        <ActivityIndicator size="large" color={theme.accentColor} />
+      </View>
+    );
+  }
+
+  // Use current user data for own profile, or fetched data for others
+  const displayUser = isOwnProfile ? currentUser : profileUser;
+
+  if (!displayUser) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.backgroundColor, alignItems: 'center', justifyContent: 'center' }}>
         <Text style={{ color: theme.textMuted }}>User not found</Text>
+        <Pressable
+          onPress={handleBack}
+          className="mt-4 px-6 py-3 rounded-full"
+          style={{ backgroundColor: theme.surfaceColor }}
+        >
+          <Text style={{ color: theme.textPrimary }}>Go back</Text>
+        </Pressable>
       </View>
     );
   }
@@ -151,7 +250,7 @@ export default function ProfileScreen() {
             className="items-center py-8 px-6"
           >
             <Image
-              source={{ uri: profileUser.avatar }}
+              source={{ uri: displayUser.avatar }}
               style={{
                 width: 100,
                 height: 100,
@@ -169,7 +268,7 @@ export default function ProfileScreen() {
                 marginTop: 16,
               }}
             >
-              {profileUser.name}
+              {displayUser.name}
             </Text>
 
             {isOwnProfile && currentUser?.email && (
@@ -184,9 +283,78 @@ export default function ProfileScreen() {
               </Text>
             )}
 
+            {/* Follow Button (for other profiles) */}
+            {!isOwnProfile && (
+              <Pressable
+                onPress={handleFollow}
+                disabled={followMutation.isPending || unfollowMutation.isPending}
+                className="flex-row items-center mt-4 px-6 py-3 rounded-full active:scale-95"
+                style={{
+                  backgroundColor: isFollowingUser ? theme.surfaceColor : theme.accentColor,
+                  borderWidth: 1,
+                  borderColor: isFollowingUser ? theme.borderColor : theme.accentColor,
+                  opacity: followMutation.isPending || unfollowMutation.isPending ? 0.7 : 1,
+                }}
+              >
+                {isFollowingUser ? (
+                  <>
+                    <UserMinus size={18} color={theme.textSecondary} />
+                    <Text style={{ color: theme.textSecondary, fontWeight: '600', marginLeft: 8 }}>
+                      Following
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <UserPlus size={18} color="#000" />
+                    <Text style={{ color: '#000', fontWeight: '600', marginLeft: 8 }}>
+                      Follow
+                    </Text>
+                  </>
+                )}
+              </Pressable>
+            )}
+
             {/* Stats */}
             <View className="flex-row mt-6">
-              <View className="items-center mx-6">
+              <Pressable onPress={handleFollowers} className="items-center mx-4 active:opacity-70">
+                <View className="flex-row items-center">
+                  <Users size={16} color={theme.accentColor} />
+                  <Text
+                    style={{
+                      color: theme.textPrimary,
+                      fontSize: 20,
+                      fontWeight: '700',
+                      marginLeft: 6,
+                    }}
+                  >
+                    {formatNumber(followCounts?.followers || 0)}
+                  </Text>
+                </View>
+                <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 2 }}>
+                  Followers
+                </Text>
+              </Pressable>
+
+              <Pressable onPress={handleFollowing} className="items-center mx-4 active:opacity-70">
+                <View className="flex-row items-center">
+                  <Users size={16} color={theme.accentColor} />
+                  <Text
+                    style={{
+                      color: theme.textPrimary,
+                      fontSize: 20,
+                      fontWeight: '700',
+                      marginLeft: 6,
+                    }}
+                  >
+                    {formatNumber(followCounts?.following || 0)}
+                  </Text>
+                </View>
+                <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 2 }}>
+                  Following
+                </Text>
+              </Pressable>
+
+              <View className="items-center mx-4">
                 <View className="flex-row items-center">
                   <FileText size={16} color={theme.accentColor} />
                   <Text
@@ -205,7 +373,7 @@ export default function ProfileScreen() {
                 </Text>
               </View>
 
-              <View className="items-center mx-6">
+              <View className="items-center mx-4">
                 <View className="flex-row items-center">
                   <ArrowUp size={16} color={theme.accentColor} />
                   <Text
@@ -241,7 +409,11 @@ export default function ProfileScreen() {
               {isOwnProfile ? 'Your Prompts' : 'Prompts'}
             </Text>
 
-            {userPrompts.length === 0 ? (
+            {isLoadingPrompts ? (
+              <View className="items-center py-12">
+                <ActivityIndicator color={theme.accentColor} />
+              </View>
+            ) : userPrompts.length === 0 ? (
               <View
                 className="items-center py-12"
                 style={{

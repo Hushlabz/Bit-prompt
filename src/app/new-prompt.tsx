@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { View, Text, Pressable, TextInput, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, Pressable, TextInput, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
-import { X, Send, Tag, Hash } from 'lucide-react-native';
+import { X, Send, Hash } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
-import { useAuthStore, usePromptsStore } from '@/lib/store';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/lib/store';
 import { getThemeStyles } from '@/lib/theme';
+import { createPrompt } from '@/lib/supabase';
 
 const SUGGESTED_TAGS = [
   'code-review',
@@ -23,9 +25,9 @@ const SUGGESTED_TAGS = [
 
 export default function NewPromptScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const themeSettings = useAuthStore((s) => s.themeSettings);
   const user = useAuthStore((s) => s.user);
-  const addPrompt = usePromptsStore((s) => s.addPrompt);
   const theme = getThemeStyles(themeSettings);
 
   const [title, setTitle] = useState('');
@@ -34,6 +36,26 @@ export default function NewPromptScreen() {
   const [tagInput, setTagInput] = useState('');
 
   const canSubmit = title.trim().length > 0 && content.trim().length > 0;
+
+  // Create prompt mutation
+  const createMutation = useMutation({
+    mutationFn: () =>
+      createPrompt({
+        title: title.trim(),
+        content: content.trim(),
+        tags,
+        author_id: user?.id || '',
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['prompts'] });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      router.back();
+    },
+    onError: (error) => {
+      console.error('Failed to create prompt:', error);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    },
+  });
 
   const handleClose = async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -55,20 +77,9 @@ export default function NewPromptScreen() {
   };
 
   const handleSubmit = async () => {
-    if (!canSubmit || !user) return;
-
-    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
-    addPrompt({
-      title: title.trim(),
-      content: content.trim(),
-      tags,
-      authorId: user.id,
-      authorName: user.name,
-      authorAvatar: user.avatar,
-    });
-
-    router.back();
+    if (!canSubmit || !user || createMutation.isPending) return;
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    createMutation.mutate();
   };
 
   return (
@@ -94,23 +105,29 @@ export default function NewPromptScreen() {
 
           <Pressable
             onPress={handleSubmit}
-            disabled={!canSubmit}
+            disabled={!canSubmit || createMutation.isPending}
             className="flex-row items-center active:scale-95"
             style={{
               backgroundColor: canSubmit ? theme.accentColor : theme.surfaceColor,
               paddingHorizontal: 16,
               paddingVertical: 8,
               borderRadius: 20,
-              opacity: canSubmit ? 1 : 0.5,
+              opacity: canSubmit && !createMutation.isPending ? 1 : 0.5,
             }}
           >
-            <Send size={16} color={canSubmit ? '#000' : theme.textMuted} />
-            <Text
-              className="ml-2 font-semibold"
-              style={{ color: canSubmit ? '#000' : theme.textMuted }}
-            >
-              Post
-            </Text>
+            {createMutation.isPending ? (
+              <ActivityIndicator size="small" color="#000" />
+            ) : (
+              <>
+                <Send size={16} color={canSubmit ? '#000' : theme.textMuted} />
+                <Text
+                  className="ml-2 font-semibold"
+                  style={{ color: canSubmit ? '#000' : theme.textMuted }}
+                >
+                  Post
+                </Text>
+              </>
+            )}
           </Pressable>
         </Animated.View>
 
@@ -267,6 +284,15 @@ export default function NewPromptScreen() {
                 ))}
               </View>
             </Animated.View>
+
+            {/* Error message */}
+            {createMutation.isError && (
+              <Animated.View entering={FadeInDown} className="mt-4">
+                <Text style={{ color: '#ff6b6b', textAlign: 'center' }}>
+                  Failed to create prompt. Please try again.
+                </Text>
+              </Animated.View>
+            )}
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>

@@ -42,6 +42,8 @@ function RootLayoutNav() {
         <Stack.Screen name="prompt/[id]" />
         <Stack.Screen name="new-prompt" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
         <Stack.Screen name="profile/[id]" />
+        <Stack.Screen name="followers/[id]" />
+        <Stack.Screen name="following/[id]" />
         <Stack.Screen name="settings" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
       </Stack>
     </ThemeProvider>

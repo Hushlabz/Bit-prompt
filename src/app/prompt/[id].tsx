@@ -1,40 +1,79 @@
-import React from 'react';
-import { View, Text, Pressable, ScrollView } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, Pressable, ScrollView, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeInDown, FadeInUp } from 'react-native-reanimated';
-import { ArrowLeft, ArrowUp, Copy, Check, Calendar, User } from 'lucide-react-native';
+import { ArrowLeft, ArrowUp, Copy, Check, Calendar, Trash2 } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
 import { Image } from 'expo-image';
-import { useState } from 'react';
-import { useAuthStore, usePromptsStore } from '@/lib/store';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/lib/store';
 import { getThemeStyles, formatRelativeTime, formatNumber } from '@/lib/theme';
+import { getPromptById, toggleUpvote, deletePrompt } from '@/lib/supabase';
 
 export default function PromptDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const themeSettings = useAuthStore((s) => s.themeSettings);
   const user = useAuthStore((s) => s.user);
-  const getPromptById = usePromptsStore((s) => s.getPromptById);
-  const upvotePrompt = usePromptsStore((s) => s.upvotePrompt);
   const theme = getThemeStyles(themeSettings);
 
   const [copied, setCopied] = useState(false);
 
-  const prompt = getPromptById(id ?? '');
+  // Fetch prompt from Supabase
+  const {
+    data: prompt,
+    isLoading,
+    error,
+  } = useQuery({
+    queryKey: ['prompt', id, user?.id],
+    queryFn: () => getPromptById(id || '', user?.id),
+    enabled: !!id,
+  });
 
-  if (!prompt) {
-    return (
-      <View style={{ flex: 1, backgroundColor: theme.backgroundColor, alignItems: 'center', justifyContent: 'center' }}>
-        <Text style={{ color: theme.textMuted }}>Prompt not found</Text>
-      </View>
-    );
-  }
+  // Upvote mutation
+  const upvoteMutation = useMutation({
+    mutationFn: () => toggleUpvote(user?.id || '', id || ''),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['prompt', id, user?.id] });
+      const previous = queryClient.getQueryData(['prompt', id, user?.id]);
 
-  const hasUpvoted = user ? prompt.upvotedBy.includes(user.id) : false;
+      queryClient.setQueryData(['prompt', id, user?.id], (old: typeof prompt) =>
+        old
+          ? {
+              ...old,
+              upvotes_count: (old.upvotes_count || 0) + (old.user_has_upvoted ? -1 : 1),
+              user_has_upvoted: !old.user_has_upvoted,
+            }
+          : old
+      );
+
+      return { previous };
+    },
+    onError: (_err, _variables, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(['prompt', id, user?.id], context.previous);
+      }
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['prompt', id, user?.id] });
+      queryClient.invalidateQueries({ queryKey: ['prompts'] });
+    },
+  });
+
+  // Delete mutation
+  const deleteMutation = useMutation({
+    mutationFn: () => deletePrompt(id || ''),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['prompts'] });
+      router.back();
+    },
+  });
 
   const handleCopy = async () => {
+    if (!prompt) return;
     await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     await Clipboard.setStringAsync(prompt.content);
     setCopied(true);
@@ -44,7 +83,12 @@ export default function PromptDetailScreen() {
   const handleUpvote = async () => {
     if (!user) return;
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    upvotePrompt(prompt.id, user.id);
+    upvoteMutation.mutate();
+  };
+
+  const handleDelete = async () => {
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    deleteMutation.mutate();
   };
 
   const handleBack = async () => {
@@ -53,9 +97,36 @@ export default function PromptDetailScreen() {
   };
 
   const handleAuthorPress = async () => {
+    if (!prompt?.author_id) return;
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    router.push(`/profile/${prompt.authorId}`);
+    router.push(`/profile/${prompt.author_id}`);
   };
+
+  if (isLoading) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.backgroundColor, alignItems: 'center', justifyContent: 'center' }}>
+        <ActivityIndicator size="large" color={theme.accentColor} />
+      </View>
+    );
+  }
+
+  if (error || !prompt) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.backgroundColor, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ color: theme.textMuted }}>Prompt not found</Text>
+        <Pressable
+          onPress={handleBack}
+          className="mt-4 px-6 py-3 rounded-full"
+          style={{ backgroundColor: theme.surfaceColor }}
+        >
+          <Text style={{ color: theme.textPrimary }}>Go back</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const hasUpvoted = prompt.user_has_upvoted || false;
+  const isOwner = user?.id === prompt.author_id;
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.backgroundColor }}>
@@ -75,6 +146,23 @@ export default function PromptDetailScreen() {
           </Pressable>
 
           <View className="flex-row items-center">
+            {isOwner && (
+              <Pressable
+                onPress={handleDelete}
+                disabled={deleteMutation.isPending}
+                className="mr-3 active:scale-95"
+                style={{
+                  backgroundColor: '#ff6b6b20',
+                  paddingHorizontal: 14,
+                  paddingVertical: 8,
+                  borderRadius: 20,
+                  opacity: deleteMutation.isPending ? 0.5 : 1,
+                }}
+              >
+                <Trash2 size={18} color="#ff6b6b" />
+              </Pressable>
+            )}
+
             <Pressable
               onPress={handleUpvote}
               className="flex-row items-center mr-3 active:scale-95"
@@ -96,7 +184,7 @@ export default function PromptDetailScreen() {
                 className="ml-1 font-semibold"
                 style={{ color: hasUpvoted ? theme.accentColor : theme.textSecondary }}
               >
-                {formatNumber(prompt.upvotes)}
+                {formatNumber(prompt.upvotes_count || 0)}
               </Text>
             </Pressable>
 
@@ -157,17 +245,17 @@ export default function PromptDetailScreen() {
               className="flex-row items-center mb-6 active:opacity-70"
             >
               <Image
-                source={{ uri: prompt.authorAvatar }}
+                source={{ uri: prompt.author?.avatar }}
                 style={{ width: 40, height: 40, borderRadius: 20 }}
               />
               <View className="ml-3">
                 <Text style={{ color: theme.textPrimary, fontWeight: '600', fontSize: 15 }}>
-                  {prompt.authorName}
+                  {prompt.author?.name || 'Unknown'}
                 </Text>
                 <View className="flex-row items-center mt-1">
                   <Calendar size={12} color={theme.textMuted} />
                   <Text style={{ color: theme.textMuted, fontSize: 12, marginLeft: 4 }}>
-                    {formatRelativeTime(prompt.createdAt)}
+                    {formatRelativeTime(prompt.created_at)}
                   </Text>
                 </View>
               </View>
