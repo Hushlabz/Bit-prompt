@@ -35,6 +35,8 @@ export default function AuthScreen() {
     } else if (response?.type === 'error') {
       setIsLoading(false);
       console.log('Auth error:', response.error);
+    } else if (response?.type === 'dismiss' || response?.type === 'cancel') {
+      setIsLoading(false);
     }
   }, [response]);
 
