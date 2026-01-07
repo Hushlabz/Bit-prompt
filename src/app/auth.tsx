@@ -1,35 +1,107 @@
-import React from 'react';
-import { View, Text, Pressable } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, Text, Pressable, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { Terminal, Sparkles, ArrowRight } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
+import * as WebBrowser from 'expo-web-browser';
+import * as Google from 'expo-auth-session/providers/google';
 import { useAuthStore } from '@/lib/store';
 import { getThemeStyles } from '@/lib/theme';
+
+// Required for expo-auth-session to work properly
+WebBrowser.maybeCompleteAuthSession();
 
 export default function AuthScreen() {
   const router = useRouter();
   const themeSettings = useAuthStore((s) => s.themeSettings);
   const setUser = useAuthStore((s) => s.setUser);
   const theme = getThemeStyles(themeSettings);
+  const [isLoading, setIsLoading] = useState(false);
+
+  // Google OAuth configuration
+  // You'll need to set up credentials in Google Cloud Console and add them to ENV
+  const [request, response, promptAsync] = Google.useAuthRequest({
+    iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
+    webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+  });
+
+  useEffect(() => {
+    if (response?.type === 'success') {
+      handleGoogleResponse(response.authentication?.accessToken);
+    } else if (response?.type === 'error') {
+      setIsLoading(false);
+      console.log('Auth error:', response.error);
+    }
+  }, [response]);
+
+  const handleGoogleResponse = async (accessToken: string | undefined) => {
+    if (!accessToken) {
+      setIsLoading(false);
+      return;
+    }
+
+    try {
+      // Fetch user info from Google
+      const userInfoResponse = await fetch(
+        'https://www.googleapis.com/userinfo/v2/me',
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+
+      if (userInfoResponse.ok) {
+        const userInfo = await userInfoResponse.json();
+
+        const user = {
+          id: userInfo.id,
+          email: userInfo.email,
+          name: userInfo.name,
+          avatar: userInfo.picture,
+          joinedAt: new Date().toISOString(),
+        };
+
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setUser(user);
+        router.replace('/');
+      } else {
+        throw new Error('Failed to fetch user info');
+      }
+    } catch (error) {
+      console.error('Error fetching user info:', error);
+      setIsLoading(false);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setIsLoading(true);
 
-    // Mock Google sign-in - creates a demo user
-    // In production, this would use expo-auth-session with Google OAuth
-    const mockUser = {
-      id: 'current_user',
-      email: 'developer@gmail.com',
-      name: 'Alex Developer',
-      avatar: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&h=100&fit=crop',
-      joinedAt: new Date().toISOString(),
-    };
+    // Check if Google OAuth is configured
+    if (!request) {
+      // Fall back to demo mode if OAuth not configured
+      console.log('Google OAuth not configured, using demo mode');
 
-    setUser(mockUser);
-    router.replace('/');
+      const demoUser = {
+        id: 'demo_user_' + Date.now(),
+        email: 'developer@gmail.com',
+        name: 'Demo Developer',
+        avatar: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&h=100&fit=crop',
+        joinedAt: new Date().toISOString(),
+      };
+
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setUser(demoUser);
+      setIsLoading(false);
+      router.replace('/');
+      return;
+    }
+
+    // Trigger Google OAuth flow
+    promptAsync();
   };
 
   return (
@@ -96,7 +168,9 @@ export default function AuthScreen() {
           <Animated.View entering={FadeInDown.delay(300).springify()}>
             <Pressable
               onPress={handleGoogleSignIn}
+              disabled={isLoading}
               className="active:scale-[0.98]"
+              style={{ opacity: isLoading ? 0.7 : 1 }}
             >
               <LinearGradient
                 colors={[theme.accentColor, theme.accentColor + 'dd']}
@@ -110,13 +184,19 @@ export default function AuthScreen() {
                   justifyContent: 'center',
                 }}
               >
-                <View className="w-6 h-6 bg-white rounded mr-3 items-center justify-center">
-                  <Text className="font-bold text-lg" style={{ color: '#4285F4' }}>G</Text>
-                </View>
-                <Text className="text-lg font-semibold" style={{ color: '#000' }}>
-                  Continue with Google
-                </Text>
-                <ArrowRight size={20} color="#000" className="ml-2" style={{ marginLeft: 8 }} />
+                {isLoading ? (
+                  <ActivityIndicator color="#000" size="small" />
+                ) : (
+                  <>
+                    <View className="w-6 h-6 bg-white rounded mr-3 items-center justify-center">
+                      <Text className="font-bold text-lg" style={{ color: '#4285F4' }}>G</Text>
+                    </View>
+                    <Text className="text-lg font-semibold" style={{ color: '#000' }}>
+                      Continue with Google
+                    </Text>
+                    <ArrowRight size={20} color="#000" style={{ marginLeft: 8 }} />
+                  </>
+                )}
               </LinearGradient>
             </Pressable>
 

@@ -4,7 +4,8 @@ A sleek, futuristic Reddit-style app for developers to share AI prompts as part 
 
 ## Features
 
-- **Google Authentication** - Sign in with Google (demo mode)
+- **Google Authentication** - Real Google OAuth sign-in (requires setup) with demo mode fallback
+- **Search** - Search prompts by title, content, tags, or author name
 - **Prompt Feed** - Browse latest and top prompts from the community
 - **Upvoting** - Upvote prompts you find useful
 - **Prompt Details** - View full prompts with copy functionality
@@ -20,6 +21,19 @@ A sleek, futuristic Reddit-style app for developers to share AI prompts as part 
 - React Native Reanimated for animations
 - NativeWind (Tailwind) for styling
 - FlashList for performant lists
+- expo-auth-session for Google OAuth
+
+## Setting Up Google Sign-In
+
+To enable real Google authentication:
+
+1. Go to the **ENV** tab in Vibecode
+2. Add these environment variables with your Google Cloud Console credentials:
+   - `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID`
+   - `EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID`
+   - `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`
+
+Without these credentials, the app runs in demo mode.
 
 ## App Structure
 
@@ -27,7 +41,7 @@ A sleek, futuristic Reddit-style app for developers to share AI prompts as part 
 src/
   app/
     _layout.tsx      - Root layout with providers
-    index.tsx        - Main feed screen
+    index.tsx        - Main feed screen with search
     auth.tsx         - Google sign-in screen
     new-prompt.tsx   - Create new prompt screen
     settings.tsx     - Customization screen
