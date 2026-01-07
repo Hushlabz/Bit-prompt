@@ -131,7 +131,7 @@ export default function AuthScreen() {
               className="text-4xl font-bold tracking-tight mb-3"
               style={{ color: theme.textPrimary }}
             >
-              PromptLab
+              Bit Prompt
             </Text>
 
             <Text

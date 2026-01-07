@@ -1,4 +1,4 @@
-# PromptLab
+# Bit Prompt
 
 A sleek, futuristic Reddit-style app for developers to share AI prompts as part of a build-in-public culture.
 

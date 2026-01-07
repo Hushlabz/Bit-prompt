@@ -229,7 +229,7 @@ export default function FeedScreen() {
                 className="text-2xl font-bold ml-2"
                 style={{ color: theme.textPrimary }}
               >
-                PromptLab
+                Bit Prompt
               </Text>
             </View>
 
